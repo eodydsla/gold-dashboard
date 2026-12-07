@@ -72,6 +72,23 @@ details { font-size: 13px; color: var(--muted); }
 details summary { cursor: pointer; color: var(--fg); font-weight: 600; }
 details ul { padding-left: 18px; }
 .err { color: var(--bad); }
+.bt-verdict { font-size: 22px; font-weight: 700; margin: 12px 0 4px; }
+.bt-desc { font-size: 14px; margin: 0 0 12px; }
+.bt-grid { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 20px; align-items: start; }
+@media (max-width: 640px) { .bt-grid { grid-template-columns: 1fr; } }
+.bt-plot { position: relative; }
+.bt-plot svg text { fill: var(--muted); font-size: 11px; }
+.bt-side { display: flex; flex-direction: column; gap: 14px; }
+.bt-side .l { font-size: 13px; color: var(--muted); display: block; }
+.bt-side .n { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bt-side .n small { font-size: 14px; color: var(--muted); font-weight: 400; }
+.meter { height: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+.meter > div { height: 100%; border-radius: 999px; }
+.bt-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 18px; }
+.bt-lists h3 { font-size: 14px; margin: 0 0 8px; }
+.bt-item { display: grid; grid-template-columns: 1fr 120px 34px; gap: 8px; align-items: center; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.bt-item .sub { color: var(--muted); font-size: 12px; }
+.bt-item .sc { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 footer { color: var(--muted); font-size: 12px; text-align: center; }
 </style>
 </head>
@@ -92,6 +109,25 @@ footer { color: var(--muted); font-size: 12px; text-align: center; }
       <div class="avoid"><span class="n" id="t-avoid">—</span><span class="l">매수 불리 쪽</span></div>
     </div>
     <div class="cards" id="cards"></div>
+  </section>
+
+  <section class="card" id="bottom">
+    <h2>저점 근접도</h2>
+    <p class="cap">위 판정과 별개로, 금값이 바닥에 얼마나 가까운지 봅니다. <b>비관 극단도</b>는 금을 누르는 힘(강달러·고금리·자금 이탈 등)이 얼마나 극단까지 갔는지, <b>반전 신호</b>는 그 힘이 꺾이기 시작했는지를 0~100으로 나타냅니다.</p>
+    <p class="bt-verdict" id="bt-verdict">—</p>
+    <p class="bt-desc" id="bt-desc"></p>
+    <div class="bt-grid">
+      <div class="bt-plot" id="bt-plot"></div>
+      <div class="bt-side">
+        <div><span class="l">비관 극단도</span><span class="n" id="bt-ext">—</span><div class="meter"><div id="m-ext"></div></div></div>
+        <div><span class="l">반전 신호</span><span class="n" id="bt-turn">—</span><div class="meter"><div id="m-turn"></div></div></div>
+        <p class="cap">비관이 극단(오른쪽)이면서 반전 신호까지 켜질 때(위쪽)가 바닥을 지나는 구간에 자주 나타나는 조합입니다.</p>
+      </div>
+    </div>
+    <div class="bt-lists">
+      <div><h3>비관 극단도 항목</h3><div id="bt-list-ext"></div></div>
+      <div><h3>반전 신호 항목</h3><div id="bt-list-turn"></div></div>
+    </div>
   </section>
 
   <section class="card brief">
@@ -283,13 +319,71 @@ function render() {
 
   // charts
   line($('c-gold'), 'gold_close', (v) => '$' + d3.format(',.0f')(v), 'var(--accent)');
+  renderBottom();
   line($('c-ry'), 'real_yield', (v) => d3.format('.2f')(v) + '%', 'var(--accent2)');
+}
+
+
+let BOT = [];
+const wavg = (rows) => { const w = d3.sum(rows, (r) => +r.weight); return w ? d3.sum(rows, (r) => +r.score * +r.weight) / w : null; };
+function bottomVerdict(e, t) {
+  if (e >= 60 && t >= 50) return ['저점 신호 강함 · 반전 시작', 'v-ok', '금을 누르던 힘이 극단까지 간 뒤 꺾이기 시작했습니다. 바닥을 지나는 구간에 자주 나타나는 조합입니다.'];
+  if (e >= 60 && t >= 25) return ['저점권 · 반전 조짐', 'v-ok', '비관이 극단에 가깝고 일부 반전 신호가 나타나고 있습니다. 바닥 다지기 구간일 가능성이 있습니다.'];
+  if (e >= 60) return ['저점권 접근 · 반전 신호 대기', 'v-warn', '금을 누르는 힘이 극단에 가깝지만 아직 꺾이지 않았습니다. 바닥 근처일 수 있으나, 반전이 확인되기 전까지는 더 내려갈 여지도 남아 있습니다.'];
+  if (e >= 40) return ['조정 진행 중', 'v-mid', '하락 압력이 쌓이고 있지만 아직 극단은 아닙니다.'];
+  return ['저점과 거리 있음', 'v-bad', '금을 누르는 힘이 극단과는 거리가 멉니다. 저점 매수 관점에서는 이른 구간입니다.'];
+}
+function bottomPlot(target, e, t) {
+  target.replaceChildren();
+  const S = Math.min(target.clientWidth || 300, 320), m = { t: 10, r: 10, b: 34, l: 34 };
+  const x = d3.scaleLinear().domain([0, 100]).range([m.l, S - m.r]), y = d3.scaleLinear().domain([0, 100]).range([S - m.b, m.t]);
+  const svg = d3.select(target).append('svg').attr('width', S).attr('height', S).attr('role', 'img')
+    .attr('aria-label', `저점 근접도: 비관 극단도 ${Math.round(e)}, 반전 신호 ${Math.round(t)}`);
+  const zone = (x0, x1, y0, y1, c, label) => {
+    svg.append('rect').attr('x', x(x0)).attr('y', y(y1)).attr('width', x(x1) - x(x0)).attr('height', y(y0) - y(y1)).style('fill', c).style('opacity', 0.12);
+    svg.append('text').attr('x', (x(x0) + x(x1)) / 2).attr('y', (y(y0) + y(y1)) / 2).attr('text-anchor', 'middle').attr('dominant-baseline', 'middle').text(label);
+  };
+  zone(0, 60, 0, 100, 'var(--neutral)', '아직 하락 여지');
+  zone(60, 100, 0, 50, 'var(--warn)', '저점권·반전 대기');
+  zone(60, 100, 50, 100, 'var(--ok)', '저점 신호');
+  svg.append('g').attr('transform', `translate(0,${S - m.b})`).call(d3.axisBottom(x).ticks(4)).call((g) => g.selectAll('path,line').style('stroke', 'var(--axis)'));
+  svg.append('g').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4)).call((g) => g.selectAll('path,line').style('stroke', 'var(--axis)'));
+  svg.append('text').attr('x', (m.l + S - m.r) / 2).attr('y', S - 4).attr('text-anchor', 'middle').text('비관 극단도 →');
+  svg.append('text').attr('transform', `translate(10,${(m.t + S - m.b) / 2}) rotate(-90)`).attr('text-anchor', 'middle').text('반전 신호 →');
+  svg.append('circle').attr('cx', x(e)).attr('cy', y(t)).attr('r', 8).style('fill', 'var(--accent)').style('stroke', 'var(--panel)').style('stroke-width', 2);
+}
+function bottomList(target, rows) {
+  target.replaceChildren();
+  rows.forEach((r) => {
+    const it = el('div', 'bt-item');
+    const left = el('div'); left.append(el('div', null, r.name), el('div', 'sub', r.display + ' · ' + r.asOf));
+    left.title = '계산: ' + r.rule + '\n' + r.note;
+    const meter = el('div', 'meter'), f = el('div'); f.style.width = r.score + '%';
+    f.style.background = r.score >= 60 ? 'var(--ok)' : r.score >= 30 ? 'var(--warn)' : 'var(--neutral)';
+    meter.append(f);
+    it.append(left, meter, el('div', 'sc', String(r.score)));
+    target.append(it);
+  });
+}
+function renderBottom() {
+  if (!BOT.length) return;
+  const ext = BOT.filter((r) => r.group === '극단도'), turn = BOT.filter((r) => r.group === '반전 신호');
+  const e = wavg(ext), t = wavg(turn), [label, cls, desc] = bottomVerdict(e, t);
+  $('bt-verdict').textContent = label; $('bt-verdict').className = 'bt-verdict ' + cls;
+  $('bt-desc').textContent = desc;
+  $('bt-ext').innerHTML = ''; $('bt-ext').append(String(Math.round(e)), el('small', null, ' / 100'));
+  $('bt-turn').innerHTML = ''; $('bt-turn').append(String(Math.round(t)), el('small', null, ' / 100'));
+  $('m-ext').style.width = e + '%'; $('m-ext').style.background = 'var(--warn)';
+  $('m-turn').style.width = t + '%'; $('m-turn').style.background = 'var(--ok)';
+  bottomPlot($('bt-plot'), e, t);
+  bottomList($('bt-list-ext'), ext); bottomList($('bt-list-turn'), turn);
 }
 
 async function load() {
   const get = (f) => fetch('data/' + f + '?t=' + Date.now(), { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error(f); return r.json(); });
   try {
     const [ind, hist, brief] = await Promise.all([get('indicators.json'), get('history.json'), get('brief.json')]);
+    try { BOT = (await get('bottom.json')).rows || []; } catch (e) { BOT = []; $('bt-verdict').textContent = '저점 데이터를 불러오지 못했습니다.'; }
     IND = ind.rows || []; HIST = hist.rows || [];
     const histMeta = (hist.meta || []).find((m) => m.label === '금');
     if (histMeta) $('hist-cap').textContent = histMeta.value;
